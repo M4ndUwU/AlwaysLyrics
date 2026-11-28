@@ -3,27 +3,18 @@
  */
 import { z } from 'zod';
 import makeCookieFetch from 'fetch-cookie';
-import { hangulize } from '../hangulize/index.js';
+import { hangulize } from '../hangulize/index.mjs';
+import { buildTrackQueries, isTrackMatch } from './track-match.mjs';
+export { buildTrackQueries, isTrackMatch } from './track-match.mjs';
 
 const cookieFetch = makeCookieFetch(fetch);
-const cacheTable = {};
+const cacheTable = Object.create(null);
 const TRANSLATION_CACHE_MAX = 500;
 
 const translationCache = {}; // ja -> ko 캐시 (번역 API 호출 절감)
 const translationCacheOrder = []; // LRU용
 
-const COVER_KEYWORDS = [
-  '歌ってみた', '踊ってみた', '演奏してみた',
-  'covered by', 'Cover by', 'Cover:', 'cover:',
-  'Covered by', 'カバー', 'cover',
-];
-
-function hasCoverKeyword(title, artist) {
-  const raw = [title || '', artist || ''].join(' ');
-  return COVER_KEYWORDS.some((kw) => raw.includes(kw));
-}
-
-/** 【歌ってみた】로 시작하는 제목만 처리. 5가지 패턴에 맞춰 제목/원곡 아티스트 추출 */
+/** 이전 캐시 키를 찾을 때 사용하는 기존 추출 규칙입니다. */
 function extractOriginalTrackRuleBased(title, artist) {
   const raw = String(title || '').trim();
   if (!raw.startsWith('【歌ってみた】')) {
@@ -76,15 +67,14 @@ function extractOriginalTrackRuleBased(title, artist) {
 }
 
 /** getLyric의 cacheKey와 동일한 문자열 (재생 중 곡 ↔ 캐시 목록 매칭용) */
-export function computeLyricCacheKeyForSearch(title, artist, extractOriginalTrack) {
-  const useExtract = extractOriginalTrack === true;
-  const shouldExtract = useExtract && String(title || '').startsWith('【歌ってみた】');
+export function getLegacyLyricSearch(title, artist, extractOriginalTrack) {
+  const shouldExtract = extractOriginalTrack === true && String(title || '').startsWith('【歌ってみた】');
   const extracted = shouldExtract
     ? extractOriginalTrackRuleBased(title, artist)
     : { title: String(title || ''), artist: String(artist || '') };
   const searchTitle = extracted.title || title;
   const searchArtist = shouldExtract ? extracted.artist : artist;
-  return [undefined, searchTitle, searchArtist].filter(Boolean).join('|');
+  return { key: [searchTitle, searchArtist].filter(Boolean).join('|'), searchTitle, searchArtist };
 }
 
 const LyricResponseSchema = z.object({
@@ -162,7 +152,9 @@ export class MusixMatchLyricProvider {
     if (this.usertoken) return this.usertoken;
     if (!this._updatingUserTokenPromise) {
       this.logger.info('[MusixMatch] [MusixMatch] Fetching user token...');
-      this._updatingUserTokenPromise = this._updateUserToken();
+      this._updatingUserTokenPromise = this._updateUserToken().finally(() => {
+        this._updatingUserTokenPromise = null;
+      });
     }
     return await this._updatingUserTokenPromise;
   }
@@ -219,112 +211,64 @@ export class MusixMatchLyricProvider {
     return await this.buildResultFromRaw(raw);
   }
 
-  async getLyric(params) {
-    if (params.page && params.page > 1) return null;
-    const title = params.title ?? params.titile ?? params.trackTitle ?? "";
-    const artist = params.artist ?? params.aritist ?? params.channelName ?? "";
-    const cfg = this.getConfig();
-    const useExtract = cfg.extractOriginalTrack === true;
-    const shouldExtract = useExtract && (title || '').startsWith('【歌ってみた】');
-    const extracted = shouldExtract
-      ? extractOriginalTrackRuleBased(title, artist)
-      : { title, artist };
-    const searchTitle = extracted.title || title;
-    // 추출 시 아티스트를 비웠으면 빈 문자열 유지 (원래 artist로 대체하지 않음)
-    const searchArtist = shouldExtract ? extracted.artist : artist;
-    if (shouldExtract && (searchTitle !== title || searchArtist !== artist)) {
-      this.logger.info("[MusixMatch] [MusixMatch] Rule-based extracted original track for search", { original: { title, artist }, extracted: { title: searchTitle, artist: searchArtist } });
-    }
-    const cacheKey = [params.page, searchTitle, searchArtist].filter(Boolean).join('|');
-    if (!params.skipCache && cacheTable[cacheKey]) {
-      this.logger.info("[MusixMatch] [MusixMatch] Returning cached lyric for params (applying current settings)", params);
-      return await this.buildResultFromRaw(cacheTable[cacheKey]);
-    }
-
-    if (!String(searchTitle || '').trim() && !String(searchArtist || '').trim()) {
-      this.logger.warn('[MusixMatch] [MusixMatch] Empty title and artist, skip search', params);
-      return null;
-    }
-
-    const usertoken = this.encode(await this.getUserToken());
-    const appId = this.encode('mac-ios-v2.0');
-
-    const macroUrl = (extra) => {
-      const q = new URLSearchParams();
-      q.set('usertoken', usertoken);
-      q.set('app_id', appId);
-      Object.entries(extra).forEach(([k, v]) => {
-        if (v == null) return;
-        q.set(k, this.encode(String(v)));
-      });
-      return `https://apic.musixmatch.com/ws/1.1/macro.subtitles.get?${q.toString()}`;
+  async findMatch({ title, artist, manual = false }) {
+    const queries = buildTrackQueries(title, artist, !manual && this.getConfig().extractOriginalTrack);
+    if (!queries[0].title && !(manual && queries[0].artist)) return null;
+    const usertoken = await this.getUserToken();
+    const app_id = 'mac-ios-v2.0';
+    const request = async (query, params) => {
+      const search = new URLSearchParams({ usertoken, app_id, ...params });
+      const response = await cookieFetch('https://apic.musixmatch.com/ws/1.1/macro.subtitles.get?' + search);
+      const json = await response.json();
+      const parsed = await this.musixmatchMacroToLyricScheme(json);
+      const lyric = parsed.success ? parsed.data[0] : null;
+      if (!lyric?.syncedLyrics || !isTrackMatch(lyric, query)) return null;
+      if (!Object.values(this.syncedLyricsToLyric(lyric.syncedLyrics)).some(([line]) => line)) return null;
+      const subtitle = json.message.body.macro_calls['track.subtitles.get']?.message?.body?.subtitle_list?.[0]?.subtitle;
+      return { lyric, syncedLyrics: lyric.syncedLyrics, isJaSub: subtitle?.subtitle_language === 'ja' };
     };
 
-    const isLyricsOk = (json) =>
-      json?.message?.body?.macro_calls?.['track.lyrics.get']?.message?.header?.status_code === 200;
-
-    let json = null;
-    const isrc = await this.getIsrc(searchTitle, searchArtist);
-    if (isrc) {
-      this.logger.info('[MusixMatch] [MusixMatch] Fetching lyrics by ISRC', isrc);
-      const res = await cookieFetch(macroUrl({ track_isrc: isrc }));
-      json = await res.json();
-    }
-    if (!json || !isLyricsOk(json)) {
-      this.logger.info('[MusixMatch] [MusixMatch] Fallback: matcher q_track / q_artist', {
-        q_track: searchTitle,
-        q_artist: searchArtist,
-      });
-      const res = await cookieFetch(
-        macroUrl({ q_track: searchTitle || '', q_artist: searchArtist || '' }),
-      );
-      json = await res.json();
-    }
-    const success = isLyricsOk(json);
-    if (!success) {
-      this.logger.warn('[MusixMatch] [MusixMatch] Failed to fetch lyrics (ISRC·매처 모두 실패)', json);
-      return null;
-    }
-    let parsed = await this.musixmatchMacroToLyricScheme(json);
-    if (!parsed.success) {
-      this.logger.warn('[MusixMatch] [MusixMatch] Failed to parse search response', parsed.error);
-      return null;
-    }
-
-    let lyric = parsed.data[0];
-    this.logger.info('[MusixMatch] [MusixMatch] Fetched lyric', lyric);
-    if (!lyric.syncedLyrics) {
-      this.logger.info('[MusixMatch] [MusixMatch] No synced lines on ISRC result, try matcher');
-      const res = await cookieFetch(
-        macroUrl({ q_track: searchTitle || '', q_artist: searchArtist || '' }),
-      );
-      const json2 = await res.json();
-      if (isLyricsOk(json2)) {
-        json = json2;
-        parsed = await this.musixmatchMacroToLyricScheme(json2);
-        if (parsed.success) lyric = parsed.data[0];
+    for (const query of queries) {
+      let raw = await request(query, { q_track: query.title, q_artist: query.artist });
+      if (!raw && !manual && !query.cover && query.title && query.artist) {
+        const isrc = await this.getIsrc(query.title, query.artist);
+        if (isrc) raw = await request(query, { track_isrc: isrc });
       }
+      if (!raw) continue;
+      return {
+        ...raw,
+        searchTitle: query.title,
+        searchArtist: query.artist,
+        method: manual ? 'manual' : query.cover && !query.artist ? 'cover-title' : 'automatic',
+      };
     }
-    if (!lyric?.syncedLyrics) return null;
-    this.logger.info('[MusixMatch] [MusixMatch] Synced lyrics found', lyric.syncedLyrics);
+    return null;
+  }
 
-    const isJaSub = json.message?.body?.macro_calls?.['track.subtitles.get']?.message?.body?.subtitle_list?.[0]?.subtitle?.subtitle_language === "ja";
-
-    let translations = [];
-    const translationResponse = await cookieFetch(`https://apic.musixmatch.com/ws/1.1/crowd.track.translations.get?app_id=mac-ios-v2.0&usertoken=${this.encode(await this.getUserToken())}&commontrack_id=${this.encode(lyric.id.toString())}&selected_language=${(this.getConfig().language || this.targetLanguage)}`);
-    const translationJson = await translationResponse.json();
-    if (translationJson.message?.header?.status_code === 200) {
-      translations = translationJson.message?.body?.translations_list || [];
+  async addTranslations(raw) {
+    try {
+      const language = this.getConfig().language || this.targetLanguage;
+      const params = new URLSearchParams({
+        app_id: 'mac-ios-v2.0',
+        usertoken: await this.getUserToken(),
+        commontrack_id: String(raw.lyric.id),
+        selected_language: language,
+      });
+      const response = await cookieFetch('https://apic.musixmatch.com/ws/1.1/crowd.track.translations.get?' + params);
+      const json = await response.json();
+      return {
+        ...raw,
+        translations: json.message?.body?.translations_list || [],
+      };
+    } catch (error) {
+      this.logger.warn('[MusixMatch] Failed to fetch translations', error?.message || error);
+      return raw;
     }
-
-    const raw = { lyric, syncedLyrics: lyric.syncedLyrics, translations, isJaSub };
-    cacheTable[cacheKey] = raw;
-    scheduleLyricsCachePersist();
-    return await this.buildResultFromRaw(raw);
   }
 
   async searchLyrics(params) {
-    const lyric = await this.getLyric(params);
+    const raw = await this.findMatch(params);
+    const lyric = raw ? await this.buildResultFromRaw(await this.addTranslations(raw)) : null;
     if (!lyric) {
       this.logger.warn('[MusixMatch] [MusixMatch] No lyrics found for search', params);
       return [];
@@ -462,7 +406,8 @@ export class MusixMatchLyricProvider {
       const second = Number(parts[1]);
       if (!Number.isFinite(minute) || !Number.isFinite(second)) return prev;
       const timestamp = minute * 60 * 1000 + second * 1000;
-      return { ...prev, [timestamp]: [text] };
+      prev[timestamp] = [text];
+      return prev;
     }, {});
   }
 }
@@ -478,10 +423,12 @@ export function hydrateLyricsCacheFromDisk(map) {
 }
 
 export function getLyricsCacheSnapshot() {
-  return JSON.parse(JSON.stringify(cacheTable));
+  return { ...cacheTable };
 }
 
 export function clearLyricsCacheInMemory() {
+  clearTimeout(lyricsCachePersistTimer);
+  lyricsCachePersistTimer = null;
   for (const k of Object.keys(cacheTable)) delete cacheTable[k];
 }
 
@@ -491,17 +438,16 @@ export function clearLyricsCacheKey(key) {
   scheduleLyricsCachePersist();
 }
 
-/** 수동 검색으로 채운 키를 현재 재생 곡 캐시 키에 복사할 때 사용 */
-export function copyLyricsCacheKey(fromKey, toKey) {
-  if (fromKey == null || toKey == null || fromKey === '' || toKey === '' || fromKey === toKey) return;
-  const src = cacheTable[fromKey];
-  if (!src) return;
-  cacheTable[toKey] = JSON.parse(JSON.stringify(src));
+export function getLyricsCacheEntry(key) {
+  return cacheTable[key];
+}
+
+export function setLyricsCacheEntry(key, entry) {
+  cacheTable[key] = entry;
   scheduleLyricsCachePersist();
 }
 
-export function getLyricsCacheEntryPreview(key) {
-  const raw = cacheTable[key];
+export function getLyricsCacheEntryPreview(raw) {
   if (!raw?.syncedLyrics) return '';
   const lines = String(raw.syncedLyrics).split(/\r?\n/).filter((l) => l.trim());
   return lines.slice(0, 10).join('\n').slice(0, 600);
@@ -511,14 +457,15 @@ export function setLyricsCachePersistHandler(fn) {
   lyricsCachePersistHandler = typeof fn === 'function' ? fn : null;
 }
 
+export function flushLyricsCache() {
+  if (!lyricsCachePersistTimer) return;
+  clearTimeout(lyricsCachePersistTimer);
+  lyricsCachePersistTimer = null;
+  lyricsCachePersistHandler?.(getLyricsCacheSnapshot());
+}
+
 function scheduleLyricsCachePersist() {
   if (!lyricsCachePersistHandler) return;
   clearTimeout(lyricsCachePersistTimer);
-  lyricsCachePersistTimer = setTimeout(() => {
-    try {
-      lyricsCachePersistHandler(getLyricsCacheSnapshot());
-    } catch (e) {
-      console.warn('[AlwaysLyrics] lyrics cache persist failed', e?.message || e);
-    }
-  }, 1500);
+  lyricsCachePersistTimer = setTimeout(flushLyricsCache, 1500);
 }

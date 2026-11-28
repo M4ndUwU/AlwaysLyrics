@@ -3,6 +3,20 @@ const { EventEmitter } = require('events');
 
 const DEBUG = process.env.ALWAYSLYRICS_DEBUG === '1';
 
+function playbackTrackKey(sourceUrl, legacyId, artists) {
+  try {
+    const url = new URL(sourceUrl);
+    const host = url.hostname.replace(/^(?:www\.|m\.)/, '');
+    const video = host === 'youtu.be' ? url.pathname.split('/')[1]
+      : ['youtube.com', 'music.youtube.com'].includes(host) && url.pathname === '/watch'
+        ? url.searchParams.get('v') : null;
+    if (video && /^[\w-]{11}$/.test(video)) return `video:${video}`;
+  } catch {
+    // Older Tuna payloads may omit the playback URL.
+  }
+  return `track:${JSON.stringify([legacyId, artists])}`;
+}
+
 function requestPathname(req) {
   const raw = req.url || '/';
   const q = raw.indexOf('?');
@@ -64,6 +78,7 @@ class TunaHttpServer extends EventEmitter {
 
     /** 연속 POST에서 progress가 같으면(플레이어는 멈췄는데 Tuna가 playing만 보내는 경우) 일시정지로 간주 */
     this.lastTunaPostProgress = null;
+    this.lastTunaTrackId = null;
     this.sameProgressPostStreak = 0;
 
     /** 디버깅·UI 표시용 */
@@ -167,8 +182,6 @@ class TunaHttpServer extends EventEmitter {
       this.emit('listening', this.port);
       this.emitStatsToRenderer();
     });
-
-    this.setupInterpolation();
   }
 
   /**
@@ -205,6 +218,11 @@ class TunaHttpServer extends EventEmitter {
     this.stats.lastReject = null;
     this.lastUpdateData = this.convertData(body);
     const d = this.lastUpdateData.data;
+    if (d.trackKey !== this.lastTunaTrackId) {
+      this.lastTunaPostProgress = null;
+      this.sameProgressPostStreak = 0;
+    }
+    this.lastTunaTrackId = d.trackKey;
     if (d.type === 'playing') {
       const prog = d.progress;
       if (this.lastTunaPostProgress !== null && prog === this.lastTunaPostProgress) {
@@ -225,6 +243,7 @@ class TunaHttpServer extends EventEmitter {
     }
     this.emit('update', this.lastUpdateData);
     this.emitStatsToRenderer();
+    this.setupInterpolation();
     return { handled: true, status: 200, body: 'success' };
   }
 
@@ -250,12 +269,6 @@ class TunaHttpServer extends EventEmitter {
       const coverUrl = data.cover_url ?? data.cover ?? '';
       const resolvedTitle = resolveTrackTitle(data);
       const id = `${resolvedTitle}:${coverUrl}`;
-      const lastLyric =
-        this.lastUpdateData?.data?.type !== 'idle' &&
-        this.lastUpdateData?.data?.id === id
-          ? this.lastUpdateData.data.playerLyrics
-          : undefined;
-
       let artists = [];
       if (Array.isArray(data.artists)) artists = data.artists;
       else if (typeof data.artists === 'string' && data.artists.trim()) artists = [data.artists.trim()];
@@ -264,10 +277,14 @@ class TunaHttpServer extends EventEmitter {
       const duration = Number(data.duration);
 
       const sourceUrl = typeof data.url === 'string' ? data.url.trim() : '';
+      const trackKey = playbackTrackKey(sourceUrl, id, artists);
+      const lastLyric = this.lastUpdateData?.data?.trackKey === trackKey
+        ? this.lastUpdateData.data.playerLyrics : undefined;
 
       result.data = {
         type: data.status,
         id,
+        trackKey,
         title: resolvedTitle,
         artists,
         progress: Number.isFinite(progress) ? progress : 0,
@@ -282,28 +299,29 @@ class TunaHttpServer extends EventEmitter {
   }
 
   setupInterpolation() {
-    if (this.interpolation) clearInterval(this.interpolation);
+    this.stopInterpolation();
+    const d = this.lastUpdateData.data;
+    if (d.type !== 'playing' || (d.duration > 0 && d.progress >= d.duration)) return;
+    const initialProgress = d.progress;
+    const startedAt = performance.now();
     this.interpolation = setInterval(() => {
-      if (!this.lastUpdateData) return;
-      if (this.lastUpdateData.data.type !== 'playing') return;
-
-      const d = this.lastUpdateData.data;
-      if (d.duration - d.progress < this.interpolationTime) {
-        d.progress = d.duration;
-      } else {
-        d.progress += this.interpolationTime;
-      }
-
-      this.emit('update', this.lastUpdateData);
+      const progress = initialProgress + Math.round(performance.now() - startedAt);
+      d.progress = d.duration > 0 ? Math.min(progress, d.duration) : progress;
+      this.emit('tick', this.lastUpdateData);
+      if (d.duration > 0 && d.progress >= d.duration) this.stopInterpolation();
     }, this.interpolationTime);
   }
 
-  close() {
-    this.listeningOk = false;
+  stopInterpolation() {
     if (this.interpolation) {
       clearInterval(this.interpolation);
       this.interpolation = null;
     }
+  }
+
+  close() {
+    this.listeningOk = false;
+    this.stopInterpolation();
     if (this.server) {
       this.server.close();
       this.server = null;

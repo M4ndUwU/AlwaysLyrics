@@ -19,6 +19,11 @@ contextBridge.exposeInMainWorld('overlayApi', {
     ipcRenderer.on('lyric-update', h);
     return () => ipcRenderer.removeListener('lyric-update', h);
   },
+  onLyricStatus: (cb) => {
+    const h = (_e, p) => cb(p);
+    ipcRenderer.on('lyric-status', h);
+    return () => ipcRenderer.removeListener('lyric-status', h);
+  },
   onPlayback: (cb) => {
     const h = (_e, p) => cb(p);
     ipcRenderer.on('playback-tick', h);

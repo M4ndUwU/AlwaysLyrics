@@ -41,30 +41,96 @@ async function init() {
   const lyricTabStatus = $('lyric-tab-status');
   const trackSourceWrap = $('track-source-wrap');
   const trackUrlBtn = $('track-url-btn');
+  const progressBar = $('track-progress-bar');
+  const connectionStatus = $('connection-status');
+  const lyricMain = $('live-lyric-main');
+  const lyricExtra = $('live-lyric-extra');
+  let activeTab = 'connect';
+  let playbackProgress = 0;
+  let lyricState = 'idle';
+  let lyricTimeline = [];
+  let activeLyricIndex = -2;
+  let lastCoverUrl = '';
+  let serverState = 'waiting';
+  let tunaStats = null;
+
+  const tabs = [...document.querySelectorAll('.tab-btn[data-tab]')];
+  function showTab(id) {
+    if (activeTab === id) return;
+    activeTab = id;
+    for (const button of tabs) {
+      const active = button.dataset.tab === id;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-selected', String(active));
+      button.tabIndex = active ? 0 : -1;
+      $(button.getAttribute('aria-controls')).classList.toggle('is-active', active);
+    }
+    if (id === 'lyrics') scheduleLyricsCurrentRefresh();
+  }
 
   function initTabs() {
     const nav = document.querySelector('.tabs-nav');
-    if (!nav) return;
-    const showTab = (id) => {
-      document.querySelectorAll('.tab-btn[data-tab]').forEach((b) => {
-        const active = b.dataset.tab === id;
-        b.classList.toggle('is-active', active);
-        b.setAttribute('aria-selected', active ? 'true' : 'false');
-      });
-      document.querySelectorAll('.tab-panel').forEach((p) => {
-        const match = p.id === `tab-${id}`;
-        p.classList.toggle('is-active', match);
-      });
-    };
     nav.addEventListener('click', (e) => {
       const btn = e.target.closest('.tab-btn[data-tab]');
       if (!btn) return;
       showTab(btn.dataset.tab);
     });
+    nav.addEventListener('keydown', (e) => {
+      const index = tabs.indexOf(e.target);
+      if (index < 0) return;
+      const destinations = {
+        ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length,
+        Home: 0,
+        End: tabs.length - 1,
+      };
+      if (!Object.hasOwn(destinations, e.key)) return;
+      e.preventDefault();
+      const next = tabs[destinations[e.key]];
+      showTab(next.dataset.tab);
+      next.focus();
+    });
+    $('open-lyrics-settings').addEventListener('click', () => {
+      showTab('lyrics');
+      $('tab-btn-lyrics').focus();
+    });
+  }
+
+  function renderLiveLyric() {
+    const index = findActiveLyricIndex(lyricTimeline, playbackProgress);
+    if (index === activeLyricIndex) return;
+    activeLyricIndex = index;
+    const labels = {
+      idle: '동기 가사 대기 중',
+      loading: '가사 불러오는 중…',
+      ok: '첫 가사를 기다리는 중…',
+      empty: '동기 가사를 찾지 못했어요.',
+      error: '가사를 불러오지 못했어요.',
+      'no-provider': '가사 모듈을 사용할 수 없어요.',
+    };
+    const [line, ...extras] = lyricTimeline[index]?.lines || [];
+    lyricMain.textContent = line || labels[lyricState];
+    lyricMain.classList.toggle('lyric-placeholder', !line);
+    lyricExtra.textContent = extras.join('\n');
+    lyricExtra.classList.toggle('hidden', extras.length === 0);
+  }
+
+  function renderProgress(progress, duration, lyricProgress) {
+    const knownDuration = duration > 0;
+    const label = knownDuration ? `${formatMs(progress)} / ${formatMs(duration)}` : formatMs(progress);
+    if (progressEl.textContent !== label) progressEl.textContent = label;
+    progressBar.classList.toggle('hidden', !knownDuration);
+    const value = knownDuration ? Math.min(1, Math.max(0, progress / duration)) : 0;
+    if (progressBar.value !== value) progressBar.value = value;
+    if (Number.isFinite(lyricProgress)) playbackProgress = lyricProgress;
+    renderLiveLyric();
   }
 
   /** @param {'idle'|'ok'|'loading'|'empty'|'error'|'no-provider'} state @param {string} [detail] */
   function setLyricStatusUi(state, detail) {
+    lyricState = state;
+    activeLyricIndex = -2;
+    renderLiveLyric();
     if (!lyricTabStatus) return;
     if (state === 'idle' || state === 'ok') {
       lyricTabStatus.textContent = '';
@@ -86,22 +152,41 @@ async function init() {
   }
 
   function setServerPill(kind, text) {
+    serverState = kind;
     const errEl = $('connect-server-error');
-    if (!errEl) return;
-    if (kind === 'ok' || kind === 'warn') {
-      errEl.textContent = '';
-      errEl.classList.add('hidden');
-      return;
-    }
-    if (kind === 'err') {
-      errEl.textContent = text;
-      errEl.classList.remove('hidden');
-    }
+    if (errEl.textContent !== text) errEl.textContent = text;
+    errEl.classList.toggle('hidden', kind !== 'error');
+    renderConnection();
+  }
+
+  function renderConnection() {
+    const state = serverState === 'ready'
+      ? tunaStats?.lastReject ? 'invalid' : tunaStats?.validTunaPosts ? 'connected' : 'waiting'
+      : serverState;
+    const labels = {
+      waiting: serverState === 'ready' ? 'Tuna 수신 대기' : '서버 확인 중',
+      invalid: 'Tuna 형식 확인 필요',
+      connected: 'Tuna 연결됨',
+      error: '수신 서버 오류',
+    };
+    if (connectionStatus.textContent !== labels[state]) connectionStatus.textContent = labels[state];
+    connectionStatus.dataset.state = state;
+    const stats = $('connection-stats');
+    const label = tunaStats?.httpHits
+      ? `HTTP 요청 ${tunaStats.httpHits}건 · 유효 Tuna ${tunaStats.validTunaPosts}건`
+      : '아직 HTTP 요청이 없어요.';
+    if (stats.textContent !== label) stats.textContent = label;
+    const reject = $('connection-reject');
+    const problem = tunaStats?.lastReject || '';
+    if (reject.textContent !== problem) reject.textContent = problem;
+    reject.classList.toggle('hidden', !problem);
   }
 
   function updateAnchorButtons(anchor) {
     document.querySelectorAll('#overlay-anchor-grid .anchor-btn').forEach((b) => {
-      b.classList.toggle('active', b.dataset.anchor === anchor);
+      const selected = b.dataset.anchor === anchor;
+      b.classList.toggle('active', selected);
+      b.setAttribute('aria-pressed', String(selected));
     });
   }
 
@@ -212,8 +297,6 @@ async function init() {
     const savePartial = (partial) => {
       api.setSettings(partial).catch(() => {});
     };
-    let geomDebounce = null;
-
     document.querySelectorAll('#overlay-anchor-grid .anchor-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const a = btn.dataset.anchor;
@@ -241,16 +324,25 @@ async function init() {
     for (const [id, key] of numMap) {
       const el = $(id);
       if (!el) continue;
+      let timer;
       const commit = () => {
-        const n = Number(el.value);
-        if (!Number.isFinite(n)) return;
-        savePartial({ [key]: Math.round(n) });
+        clearTimeout(timer);
+        const n = el.valueAsNumber;
+        if (!Number.isFinite(n)) {
+          api.getSettings().then((s) => {
+            if (!el.value) el.value = String(s[key]);
+          }).catch(() => {});
+          return;
+        }
+        const value = Math.min(Number(el.max), Math.max(Number(el.min), Math.round(n)));
+        el.value = String(value);
+        savePartial({ [key]: value });
       };
       el.addEventListener('change', commit);
       el.addEventListener('blur', commit);
       el.addEventListener('input', () => {
-        clearTimeout(geomDebounce);
-        geomDebounce = setTimeout(commit, 320);
+        clearTimeout(timer);
+        if (el.validity.valid && el.value) timer = setTimeout(commit, 320);
       });
     }
 
@@ -371,19 +463,21 @@ async function init() {
   /** @param {any} payload */
   function applyPayload(payload) {
     if (payload?.meta?.server === 'stats') {
+      tunaStats = payload.meta.stats;
+      renderConnection();
       return;
     }
     if (payload?.meta?.server === 'listening') {
-      setServerPill('ok', '');
+      setServerPill('ready', '');
       return;
     }
     if (payload?.meta?.server === 'error') {
       const p = Number(payload.meta.port) || 1608;
       const msg =
         payload.meta.code === 'EADDRINUSE'
-          ? `포트 ${p} 사용 중 — 같은 포트를 쓰는 다른 프로그램을 끄거나 포트를 바꿔 주세요`
+          ? `다른 프로그램이 포트 ${p}을 사용 중입니다. 해당 프로그램을 종료한 뒤 AlwaysLyrics를 다시 실행해 주세요.`
           : `서버 오류: ${payload.meta.message || '알 수 없음'}`;
-      setServerPill('err', msg);
+      setServerPill('error', msg);
       return;
     }
 
@@ -399,18 +493,21 @@ async function init() {
     idlePanel.classList.add('hidden');
     trackPanel.classList.remove('hidden');
 
-    titleEl.textContent = d.title || '(제목 없음)';
-    artistsEl.textContent =
-      d.artists && d.artists.length ? d.artists.join(', ') : '(아티스트 없음)';
-    progressEl.textContent = `${formatMs(d.progress)} / ${formatMs(d.duration)}`;
-    stateEl.textContent = d.type === 'playing' ? '재생 중' : '일시정지';
+    const title = d.title || '제목 없음';
+    const artists = d.artists?.join(', ') || '아티스트 없음';
+    const state = d.type === 'playing' ? '재생 중' : '일시정지';
+    if (titleEl.textContent !== title) titleEl.textContent = title;
+    if (artistsEl.textContent !== artists) artistsEl.textContent = artists;
+    if (stateEl.textContent !== state) stateEl.textContent = state;
+    stateEl.dataset.playing = String(d.type === 'playing');
+    renderProgress(d.progress, d.duration);
 
-    if (d.coverUrl) {
-      coverEl.src = d.coverUrl;
-      coverEl.classList.remove('hidden');
-    } else {
-      coverEl.removeAttribute('src');
-      coverEl.classList.add('hidden');
+    const cover = d.coverUrl || '';
+    if (cover !== lastCoverUrl) {
+      lastCoverUrl = cover;
+      if (cover) coverEl.src = cover;
+      else coverEl.removeAttribute('src');
+      coverEl.classList.toggle('hidden', !cover);
     }
 
     if (trackSourceWrap && trackUrlBtn) {
@@ -429,6 +526,7 @@ async function init() {
    */
   function applySnapshot(s) {
     if (!s) return;
+    tunaStats = s.stats;
     if (s.lastListenError && !s.listeningOk) {
       applyPayload({
         meta: {
@@ -444,13 +542,25 @@ async function init() {
       applyPayload({ meta: { server: 'listening', port: s.port || 1608 } });
     }
     if (s.lastUpdate) {
-      applyPayload(s.lastUpdate);
+      handleNowPlaying(s.lastUpdate);
+      const d = s.lastUpdate.data;
+      if (d && d.type !== 'idle') renderProgress(d.progress, d.duration, s.lyricProgress);
     }
   }
 
   let lastCacheTrackId = '';
   let lyricCurrentTimer = null;
   let offsetCommitTimer = null;
+  let pendingOffset = null;
+  let currentPanelRequest = 0;
+  let cacheListRequest = 0;
+  let cachePage = 0;
+  let cacheFilterTimer;
+  let openCacheKey;
+  let relatedCacheTitle = '';
+  let manualRequest = 0;
+  let manualSearchId;
+  const cachePageSize = 20;
 
   function formatBytes(n) {
     const x = Number(n);
@@ -465,10 +575,9 @@ async function init() {
     if (!el || typeof api.getLyricsCacheStats !== 'function') return;
     try {
       const st = await api.getLyricsCacheStats();
-      const b = st && typeof st.bytesOnDisk === 'number' ? st.bytesOnDisk : 0;
-      el.textContent = `로컬 캐시 용량: ${formatBytes(b)}`;
+      el.textContent = `로컬 저장 공간 ${formatBytes(st?.bytesOnDisk ?? 0)}`;
     } catch {
-      el.textContent = '로컬 캐시 용량: —';
+      el.textContent = '';
     }
   }
 
@@ -480,12 +589,31 @@ async function init() {
     if (ll) ll.textContent = `${o} ms`;
   }
 
-  function commitOffsetMs(ms) {
-    if (typeof api.setLyricOffsetMs !== 'function') return;
+  function flushOffset() {
     clearTimeout(offsetCommitTimer);
-    offsetCommitTimer = setTimeout(() => {
-      api.setLyricOffsetMs(Math.round(ms)).catch(() => {});
-    }, 220);
+    const offset = pendingOffset;
+    if (!offset) return;
+    api.setLyricOffsetMs(offset.ms, offset.trackId).then((result) => {
+      if (pendingOffset !== offset) return;
+      pendingOffset = null;
+      if (result?.ok) {
+        scheduleLyricsCurrentRefresh();
+      } else {
+        refreshLyricsCurrentPanel();
+      }
+    }).catch(() => {
+      if (pendingOffset === offset) {
+        pendingOffset = null;
+        refreshLyricsCurrentPanel();
+      }
+    });
+  }
+
+  function commitOffsetMs(ms) {
+    if (!lastCacheTrackId || typeof api.setLyricOffsetMs !== 'function') return;
+    clearTimeout(offsetCommitTimer);
+    pendingOffset = { ms: Math.round(ms), trackId: lastCacheTrackId };
+    offsetCommitTimer = setTimeout(flushOffset, 220);
   }
 
   function wireOffsetRange(el) {
@@ -495,19 +623,7 @@ async function init() {
       applyOffsetUi(v);
       commitOffsetMs(v);
     });
-    el.addEventListener('keydown', (e) => {
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-      e.preventDefault();
-      const min = Number(el.min);
-      const max = Number(el.max);
-      const step = Number(el.step) || 50;
-      let v = Number(el.value);
-      v += e.key === 'ArrowRight' ? step : -step;
-      v = Math.min(max, Math.max(min, v));
-      el.value = String(v);
-      applyOffsetUi(v);
-      commitOffsetMs(v);
-    });
+    el.addEventListener('change', flushOffset);
   }
 
   async function refreshLyricsCurrentPanel() {
@@ -516,8 +632,10 @@ async function init() {
     const lineEl = $('lyrics-current-track-line');
     const prevEl = $('lyrics-cache-preview');
     if (!emptyEl || !bodyEl || typeof api.getLyricsCacheCurrent !== 'function') return;
+    const request = ++currentPanelRequest;
     try {
       const data = await api.getLyricsCacheCurrent();
+      if (request !== currentPanelRequest || (data.playing && data.trackId !== lastCacheTrackId)) return;
       if (!data.playing) {
         emptyEl.classList.remove('hidden');
         bodyEl.classList.add('hidden');
@@ -525,9 +643,15 @@ async function init() {
       }
       emptyEl.classList.add('hidden');
       bodyEl.classList.remove('hidden');
-      if (lineEl) {
-        lineEl.textContent = `${data.tunaTitle || '—'} — ${data.tunaArtist || '—'}`;
-      }
+      if (lineEl) lineEl.textContent = trackLine(data.tunaTitle, data.tunaArtist);
+      $('lyrics-current-duration').textContent = data.duration > 0 ? formatMs(data.duration) : '';
+      const entry = data.entry;
+      relatedCacheTitle = data.suggestedTitle || '';
+      $('lyrics-current-match').textContent = entry
+        ? trackLine(entry.matchTitle, entry.matchArtist) : '적용된 가사 없음';
+      $('lyrics-current-match-detail').textContent = entry ? matchDetails(entry) : '';
+      $('lyrics-current-query').textContent = entry && (entry.searchTitle || entry.searchArtist)
+        ? `검색어 · ${trackLine(entry.searchTitle, entry.searchArtist)}` : '';
       if (prevEl) {
         const p = data.preview && String(data.preview).trim();
         if (p) {
@@ -539,71 +663,115 @@ async function init() {
         }
       }
       const o = typeof data.offsetMs === 'number' ? data.offsetMs : 0;
-      applyOffsetUi(o);
+      if (pendingOffset?.trackId !== data.trackId) applyOffsetUi(o);
     } catch {
+      if (request !== currentPanelRequest) return;
       if (prevEl) prevEl.textContent = '정보를 불러오지 못했습니다.';
+    }
+  }
+
+  function trackLine(title, artist) {
+    return [title, artist].filter(Boolean).join(' · ') || '곡 정보 없음';
+  }
+
+  function matchDetails(entry) {
+    const methods = {
+      automatic: '자동 매칭',
+      'cover-title': '커버 제목으로 매칭',
+      manual: '직접 선택',
+      cache: '캐시에서 선택',
+      legacy: '기존 캐시',
+    };
+    return [
+      methods[entry.method],
+      entry.matchAlbum,
+      entry.matchDuration > 0 ? formatMs(entry.matchDuration) : '',
+    ].filter(Boolean).join(' · ');
+  }
+
+  async function loadCachePreview(card) {
+    const preview = card.querySelector('pre');
+    if (preview.dataset.loaded) return;
+    preview.dataset.loaded = 'true';
+    try {
+      preview.textContent = await api.getLyricsCachePreview(card.dataset.cacheKey) || '저장된 미리보기가 없어요.';
+    } catch {
+      preview.textContent = '미리보기를 불러오지 못했어요.';
+      delete preview.dataset.loaded;
     }
   }
 
   async function refreshLyricsCacheListPanel() {
     const emptyEl = $('lyrics-cache-list-empty');
     const bodyEl = $('lyrics-cache-list-body');
-    if (!emptyEl || !bodyEl || typeof api.getLyricsCacheList !== 'function') return;
-    const emptyDefault = '저장된 가사 캐시가 없습니다.';
+    const status = $('lyrics-cache-list-status');
+    const pagination = $('lyrics-cache-pagination');
+    const q = $('lyrics-cache-filter').value.trim();
+    const request = ++cacheListRequest;
     try {
-      const data = await api.getLyricsCacheList({ limit: 200 });
-      const entries = Array.isArray(data?.entries) ? data.entries : [];
-      if (!entries.length) {
-        emptyEl.textContent = emptyDefault;
-        emptyEl.classList.remove('hidden');
-        bodyEl.classList.add('hidden');
-        bodyEl.innerHTML = '';
-        return;
+      const data = await api.getLyricsCacheList({ q, offset: cachePage * cachePageSize, limit: cachePageSize });
+      if (request !== cacheListRequest) return;
+      const entries = data.entries || [];
+      const total = data.totalFiltered || 0;
+      const pages = Math.max(1, Math.ceil(total / cachePageSize));
+      if (cachePage >= pages) {
+        cachePage = pages - 1;
+        return refreshLyricsCacheListPanel();
       }
-      emptyEl.textContent = emptyDefault;
-      emptyEl.classList.add('hidden');
-      bodyEl.classList.remove('hidden');
-      const rows = entries
-        .map((entry) => {
-          const searchTitle = entry.searchTitle || '—';
-          const searchArtist = entry.searchArtist || '—';
-          const originalTitle = entry.originalTitle || '매칭된 원 제목 정보 없음';
-          const originalArtist = entry.originalTitle ? entry.originalArtist || '—' : '—';
-          const offsetLine = `${Math.round(Number(entry.offsetMs) || 0)} ms`;
-          return `<tr class="lyrics-cache-row${entry.isCurrent ? ' is-current' : ''}">
-            <td>${escapeHtml(searchTitle)}</td>
-            <td>${escapeHtml(searchArtist)}</td>
-            <td>${escapeHtml(originalTitle)}</td>
-            <td>${escapeHtml(originalArtist)}</td>
-            <td>${escapeHtml(offsetLine)}</td>
-          </tr>`;
-        })
-        .join('');
-      bodyEl.innerHTML = `<div class="lyrics-cache-table-wrap">
-        <table class="lyrics-cache-table" aria-label="가사 캐시 목록">
-          <thead>
-            <tr>
-              <th scope="col">검색 제목</th>
-              <th scope="col">검색 가수</th>
-              <th scope="col">원 제목</th>
-              <th scope="col">원 가수</th>
-              <th scope="col">오프셋</th>
-            </tr>
-          </thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>`;
+      status.textContent = q ? `검색 결과 ${total}곡 · 전체 ${data.count}곡` : `저장된 가사 ${data.count}곡`;
+      if (pages > 1) status.textContent += ` · ${cachePage + 1}/${pages} 페이지`;
+      emptyEl.textContent = q ? '검색어와 일치하는 캐시가 없어요.' : '저장된 가사 캐시가 없어요.';
+      emptyEl.classList.toggle('hidden', entries.length > 0);
+      bodyEl.classList.toggle('hidden', !entries.length);
+      pagination.classList.toggle('hidden', pages <= 1);
+      $('lyrics-cache-prev').disabled = cachePage === 0;
+      $('lyrics-cache-next').disabled = cachePage + 1 >= pages;
+      bodyEl.innerHTML = entries.map((entry) => {
+        const playback = entry.playbackTitle || entry.playbackArtist
+          ? trackLine(entry.playbackTitle, entry.playbackArtist) : '저장된 재생 곡 정보 없음';
+        const matched = trackLine(entry.matchTitle, entry.matchArtist);
+        const query = trackLine(entry.searchTitle, entry.searchArtist);
+        const details = matchDetails(entry);
+        const isOpen = entry.key === openCacheKey;
+        return `<details class="cache-entry${entry.isCurrent ? ' is-current' : ''}" data-cache-key="${escapeHtml(entry.key)}"${isOpen ? ' open' : ''}>
+          <summary>
+            <span class="cache-entry-summary">
+              <span>
+                <span class="lyrics-current-label">재생 곡</span><strong>${escapeHtml(playback)}</strong>
+                ${entry.videoId ? `<code class="cache-video-id">영상 ${escapeHtml(entry.videoId)}</code>` : ''}
+              </span>
+              <span><span class="lyrics-current-label">적용 가사</span><strong>${escapeHtml(matched)}</strong></span>
+            </span>
+            ${entry.isCurrent ? '<span class="cache-entry-badge">현재 곡</span>' : ''}
+          </summary>
+          <div class="cache-entry-content">
+            <p class="hint small">검색어 · ${escapeHtml(query)}</p>
+            <p class="hint small">${escapeHtml(details)} · 싱크 ${escapeHtml(String(entry.offsetMs))} ms</p>
+            <pre class="lyrics-preview-box">미리보기 불러오는 중…</pre>
+            <div class="cache-entry-actions">
+              ${lastCacheTrackId && !entry.isCurrent ? '<button type="button" class="btn-ghost cache-entry-apply">현재 곡에 적용</button>' : ''}
+              ${entry.videoId ? `<button type="button" class="btn-link cache-video-open" data-video-id="${escapeHtml(entry.videoId)}">재생 영상 열기 ↗</button>` : ''}
+            </div>
+          </div>
+        </details>`;
+      }).join('');
+      const opened = bodyEl.querySelector('details[open]');
+      if (opened) loadCachePreview(opened);
     } catch {
+      if (request !== cacheListRequest) return;
       emptyEl.classList.remove('hidden');
       bodyEl.classList.add('hidden');
-      bodyEl.innerHTML = '';
-      emptyEl.textContent = '가사 캐시 목록을 불러오지 못했습니다.';
+      pagination.classList.add('hidden');
+      status.textContent = '';
+      emptyEl.textContent = '가사 캐시 목록을 불러오지 못했어요.';
     }
   }
 
   function scheduleLyricsCurrentRefresh() {
     clearTimeout(lyricCurrentTimer);
+    if (activeTab !== 'lyrics' || document.hidden) return;
     lyricCurrentTimer = setTimeout(() => {
+      if (activeTab !== 'lyrics' || document.hidden) return;
       refreshLyricsCurrentPanel().catch(() => {});
       refreshLyricsCacheStats().catch(() => {});
       refreshLyricsCacheListPanel().catch(() => {});
@@ -620,21 +788,72 @@ async function init() {
   }
 
   function handleNowPlaying(payload) {
-    applyPayload(payload);
-    if (payload?.meta) return;
     const d = payload?.data;
-    if (!d || d.type === 'idle') {
-      if (lastCacheTrackId !== '') {
-        lastCacheTrackId = '';
-        scheduleLyricsCurrentRefresh();
-      }
-    } else if (d.id !== lastCacheTrackId) {
-      lastCacheTrackId = d.id;
+    const trackId = d?.type !== 'idle' ? d?.id || '' : '';
+    if (!payload?.meta && trackId !== lastCacheTrackId) {
+      lastCacheTrackId = trackId;
+      relatedCacheTitle = '';
+      currentPanelRequest += 1;
+      clearTimeout(offsetCommitTimer);
+      pendingOffset = null;
+      lyricTimeline = [];
+      playbackProgress = d?.progress || 0;
+      setLyricStatusUi(trackId ? 'loading' : 'idle');
+      $('lyrics-current-body').classList.add('hidden');
+      $('lyrics-current-empty').textContent = trackId ? '곡 정보를 불러오는 중…' : idleLyricsMessage;
+      $('lyrics-current-empty').classList.remove('hidden');
+      $('manual-search-title').value = d?.title || '';
+      $('manual-search-artist').value = d?.artists?.[0] || '';
+      $('manual-search-status').textContent = '';
+      manualRequest += 1;
+      manualSearchId = undefined;
+      $('manual-search-apply').disabled = false;
+      $('manual-result-apply').disabled = false;
+      $('manual-match-result').classList.add('hidden');
       scheduleLyricsCurrentRefresh();
     }
+    applyPayload(payload);
   }
 
-  api.onNowPlaying(handleNowPlaying);
+  const idleLyricsMessage = $('lyrics-current-empty').textContent;
+  let lastPlaybackEvent = -Infinity;
+  api.onNowPlaying((payload) => {
+    if (payload?.data) lastPlaybackEvent = performance.now();
+    handleNowPlaying(payload);
+  });
+  api.onPlaybackTick?.((payload) => {
+    lastPlaybackEvent = performance.now();
+    renderProgress(payload.progress, payload.duration, payload.lyricProgress);
+  });
+  api.onLyricUpdate?.((payload) => {
+    lyricTimeline = buildLyricTimeline(payload?.lyric);
+    activeLyricIndex = -2;
+    renderLiveLyric();
+    if (payload?.lyric) scheduleLyricsCurrentRefresh();
+  });
+
+  let copyTimer;
+  $('copy-endpoint').addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    let text;
+    try {
+      await api.copyTunaEndpoint();
+      text = '복사됨';
+    } catch {
+      text = '복사 실패';
+    }
+    button.textContent = text;
+    $('copy-status').textContent = text;
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      button.textContent = '복사';
+      $('copy-status').textContent = '';
+    }, 1600);
+  });
+  coverEl.addEventListener('error', () => coverEl.classList.add('hidden'));
+  api.onOverlayVisibility?.((visible) => {
+    $('opt-overlay').checked = visible;
+  });
 
   await applySettingsToUi();
   wireSettings();
@@ -650,10 +869,8 @@ async function init() {
     if (typeof api.clearLyricsCacheCurrent !== 'function') return;
     if (!window.confirm('이 곡의 로컬 가사 캐시를 지우고 다시 불러올까요?')) return;
     try {
-      await api.clearLyricsCacheCurrent();
-      await refreshLyricsCurrentPanel();
-      await refreshLyricsCacheStats();
-      await refreshLyricsCacheListPanel();
+      const result = await api.clearLyricsCacheCurrent(lastCacheTrackId);
+      if (result?.ok) scheduleLyricsCurrentRefresh();
     } catch {
       /* ignore */
     }
@@ -678,6 +895,11 @@ async function init() {
 
   $('lyric-offset-minus')?.addEventListener('click', () => nudgeOffset(-1));
   $('lyric-offset-plus')?.addEventListener('click', () => nudgeOffset(1));
+  $('lyric-offset-reset')?.addEventListener('click', () => {
+    applyOffsetUi(0);
+    commitOffsetMs(0);
+    flushOffset();
+  });
   for (const id of ['lyric-offset-minus', 'lyric-offset-plus']) {
     $(id)?.addEventListener('keydown', (e) => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
@@ -690,6 +912,74 @@ async function init() {
     refreshLyricsCacheListPanel().catch(() => {});
   });
 
+  $('lyrics-cache-filter').addEventListener('input', () => {
+    cachePage = 0;
+    cacheListRequest += 1;
+    clearTimeout(cacheFilterTimer);
+    cacheFilterTimer = setTimeout(refreshLyricsCacheListPanel, 200);
+  });
+  $('lyrics-find-related-cache').addEventListener('click', () => {
+    const filter = $('lyrics-cache-filter');
+    filter.value = relatedCacheTitle;
+    cachePage = 0;
+    clearTimeout(cacheFilterTimer);
+    refreshLyricsCacheListPanel();
+    filter.focus();
+  });
+  $('lyrics-cache-prev').addEventListener('click', () => {
+    if (!cachePage) return;
+    cachePage -= 1;
+    refreshLyricsCacheListPanel();
+  });
+  $('lyrics-cache-next').addEventListener('click', () => {
+    cachePage += 1;
+    refreshLyricsCacheListPanel();
+  });
+
+  const cacheList = $('lyrics-cache-list-body');
+  cacheList.addEventListener('toggle', (event) => {
+    const card = event.target;
+    if (!card.matches('details[data-cache-key]')) return;
+    if (card.open) {
+      if (openCacheKey !== card.dataset.cacheKey) {
+        const previous = [...cacheList.querySelectorAll('details[open]')].find((row) => row !== card);
+        if (previous) previous.open = false;
+        openCacheKey = card.dataset.cacheKey;
+      }
+      loadCachePreview(card);
+    } else if (openCacheKey === card.dataset.cacheKey) {
+      openCacheKey = undefined;
+    }
+  }, true);
+  cacheList.addEventListener('click', async (event) => {
+    const video = event.target.closest('.cache-video-open')?.dataset.videoId;
+    if (video) {
+      await api.openExternal(`https://music.youtube.com/watch?v=${encodeURIComponent(video)}`).catch(() => {});
+      return;
+    }
+    const button = event.target.closest('.cache-entry-apply');
+    if (!button || !lastCacheTrackId) return;
+    const card = button.closest('details');
+    const trackId = lastCacheTrackId;
+    button.disabled = true;
+    try {
+      const result = await api.applyLyricsMatch({ cacheKey: card.dataset.cacheKey, trackId });
+      if (trackId !== lastCacheTrackId) return;
+      if (!result?.ok) {
+        button.textContent = '적용 실패 · 다시 시도';
+        return;
+      }
+      cachePage = 0;
+      openCacheKey = trackId;
+      scheduleLyricsCurrentRefresh();
+      button.textContent = '적용됨';
+    } catch {
+      button.textContent = '적용 실패 · 다시 시도';
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   const prevToggle = $('lyrics-preview-toggle');
   const prevColl = $('lyrics-preview-collapsible');
   prevToggle?.addEventListener('click', () => {
@@ -700,20 +990,69 @@ async function init() {
     prevToggle.textContent = expanded ? '가사 미리보기 접기' : '가사 미리보기 펼치기';
   });
 
-  $('manual-search-apply')?.addEventListener('click', async () => {
-    if (typeof api.applyManualLyrics !== 'function') return;
-    const title = ($('manual-search-title')?.value || '').trim();
-    const artist = ($('manual-search-artist')?.value || '').trim();
+  $('manual-search-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = $('manual-search-apply');
+    const status = $('manual-search-status');
+    const title = $('manual-search-title').value.trim();
+    const artist = $('manual-search-artist').value.trim();
+    if (!title && !artist) {
+      status.textContent = '제목이나 가수를 입력하세요.';
+      return;
+    }
+    const trackId = lastCacheTrackId;
+    const request = ++manualRequest;
+    manualSearchId = undefined;
+    $('manual-match-result').classList.add('hidden');
+    $('manual-result-apply').disabled = false;
+    button.disabled = true;
+    status.textContent = 'MusixMatch에서 검색 중…';
     try {
-      const r = await api.applyManualLyrics({ title, artist });
-      if (r?.ok) {
-        setLyricStatusUi('ok');
-        await refreshLyricsCurrentPanel();
+      const result = await api.searchManualLyrics({ title, artist, trackId });
+      if (request !== manualRequest) return;
+      if (!result?.ok) {
+        status.textContent = result?.error ? '검색을 완료하지 못했어요. 다시 검색해 주세요.'
+          : '입력한 제목과 가수에 맞는 동기 가사를 찾지 못했어요.';
+        return;
+      }
+      manualSearchId = result.searchId;
+      const entry = result.entry;
+      $('manual-result-track').textContent = trackLine(entry.matchTitle, entry.matchArtist);
+      $('manual-result-detail').textContent = [entry.matchAlbum, entry.matchDuration > 0 ? formatMs(entry.matchDuration) : '']
+        .filter(Boolean).join(' · ');
+      $('manual-result-preview').textContent = result.preview;
+      $('manual-match-result').classList.remove('hidden');
+      status.textContent = '가사를 확인한 뒤 현재 곡에 적용할 수 있어요.';
+    } catch {
+      if (request === manualRequest) status.textContent = '검색 요청을 보내지 못했어요.';
+    } finally {
+      if (request === manualRequest) button.disabled = false;
+    }
+  });
+
+  $('manual-result-apply').addEventListener('click', async (event) => {
+    if (manualSearchId == null) return;
+    const trackId = lastCacheTrackId;
+    const request = manualRequest;
+    const button = event.currentTarget;
+    const status = $('manual-search-status');
+    button.disabled = true;
+    try {
+      const result = await api.applyLyricsMatch({ trackId, searchId: manualSearchId });
+      if (request !== manualRequest) return;
+      if (result?.ok) {
+        status.textContent = '현재 곡에 가사를 저장했어요.';
+        $('manual-match-result').classList.add('hidden');
+        manualSearchId = undefined;
+        cachePage = 0;
+        scheduleLyricsCurrentRefresh();
       } else {
-        setLyricStatusUi('empty', r?.error || '검색 실패');
+        status.textContent = '가사를 적용하지 못했어요. 다시 검색해 주세요.';
       }
     } catch {
-      setLyricStatusUi('error', '요청 실패');
+      if (request === manualRequest) status.textContent = '가사 적용 요청을 보내지 못했어요.';
+    } finally {
+      if (request === manualRequest) button.disabled = false;
     }
   });
 
@@ -723,10 +1062,6 @@ async function init() {
     if (u && api.openExternal) api.openExternal(u).catch(() => {});
   });
 
-  refreshLyricsCurrentPanel().catch(() => {});
-  refreshLyricsCacheStats().catch(() => {});
-  refreshLyricsCacheListPanel().catch(() => {});
-
   if (trackUrlBtn && typeof api.openExternal === 'function') {
     trackUrlBtn.addEventListener('click', () => {
       const u = trackUrlBtn.dataset.url;
@@ -734,45 +1069,38 @@ async function init() {
     });
   }
 
-  if (typeof api.getTunaState === 'function') {
+  async function refreshTunaSnapshot(reportError = false) {
+    if (typeof api.getTunaState !== 'function') return;
+    const receivedAt = lastPlaybackEvent;
     try {
       const snap = await api.getTunaState();
-      applySnapshot(snap);
+      if (receivedAt === lastPlaybackEvent) applySnapshot(snap);
     } catch {
-      setServerPill('err', '서버 상태를 읽지 못했습니다.');
+      if (reportError) setServerPill('error', '서버 상태를 읽지 못했습니다.');
     }
   }
 
-  if (typeof api.rendererReady === 'function') {
-    await api.rendererReady();
-  }
-
-  let lastSnapJson = '';
-  const pollMs = 1200;
-  setInterval(async () => {
-    if (typeof api.getTunaState !== 'function') return;
-    try {
-      const s = await api.getTunaState();
-      const key = JSON.stringify({
-        stats: s.stats,
-        update: s.lastUpdate,
-      });
-      if (key === lastSnapJson) return;
-      lastSnapJson = key;
-      if (s.lastUpdate) applyPayload(s.lastUpdate);
-    } catch {
-      /* ignore */
-    }
-  }, pollMs);
+  await refreshTunaSnapshot(true);
+  await api.rendererReady?.().catch(() => {});
+  setInterval(() => {
+    if (!document.hidden && performance.now() - lastPlaybackEvent > 5000) refreshTunaSnapshot();
+  }, 5000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    refreshTunaSnapshot();
+    scheduleLyricsCurrentRefresh();
+  });
 
   if (startupEl && api.getOpenAtLogin && api.setOpenAtLogin) {
     try {
       startupEl.checked = await api.getOpenAtLogin();
       startupEl.addEventListener('change', () => {
-        api.setOpenAtLogin(startupEl.checked);
+        api.setOpenAtLogin(startupEl.checked).then((enabled) => {
+          startupEl.checked = enabled;
+        }).catch(() => {});
       });
     } catch {
-      startupEl.closest('.footer-opt')?.classList.add('hidden');
+      startupEl.disabled = true;
     }
   }
 }

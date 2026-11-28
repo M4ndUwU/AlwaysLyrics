@@ -11,58 +11,181 @@
   <main class="shell">
     <header class="header">
       <div class="brand">
-        <h1>AlwaysLyrics</h1>
-        <p class="tagline">YouTube Music · Tuna · MusixMatch 동기 가사</p>
+        <span class="brand-icon" aria-hidden="true">♫</span>
+        <div>
+          <h1>AlwaysLyrics</h1>
+          <p class="tagline">YouTube Music 동기 가사</p>
+        </div>
       </div>
+      <p id="connection-status" class="status-pill" data-state="waiting" role="status">서버 확인 중</p>
     </header>
 
     <nav class="tabs-nav" role="tablist" aria-label="설정 구역">
       <button type="button" class="tab-btn is-active" role="tab" id="tab-btn-connect" aria-selected="true" aria-controls="tab-connect" data-tab="connect">연결</button>
-      <button type="button" class="tab-btn" role="tab" id="tab-btn-lyrics" aria-selected="false" aria-controls="tab-lyrics" data-tab="lyrics">가사</button>
-      <button type="button" class="tab-btn" role="tab" id="tab-btn-overlay" aria-selected="false" aria-controls="tab-overlay" data-tab="overlay">오버레이</button>
-      <button type="button" class="tab-btn" role="tab" id="tab-btn-app" aria-selected="false" aria-controls="tab-app" data-tab="app">앱</button>
+      <button type="button" class="tab-btn" role="tab" id="tab-btn-lyrics" aria-selected="false" aria-controls="tab-lyrics" data-tab="lyrics" tabindex="-1">가사</button>
+      <button type="button" class="tab-btn" role="tab" id="tab-btn-overlay" aria-selected="false" aria-controls="tab-overlay" data-tab="overlay" tabindex="-1">오버레이</button>
+      <button type="button" class="tab-btn" role="tab" id="tab-btn-app" aria-selected="false" aria-controls="tab-app" data-tab="app" tabindex="-1">앱 설정</button>
     </nav>
 
     <div id="tab-connect" class="tab-panel is-active" role="tabpanel" aria-labelledby="tab-btn-connect">
       <p id="connect-server-error" class="connect-server-error hidden" role="alert" aria-live="polite"></p>
 
-      <section id="idle-panel" class="panel card">
-        <p class="hint muted-connect">아래 안내에 따라 Tuna를 맞춘 뒤 재생을 시작하면 곡 카드가 나타납니다.</p>
-      </section>
+      <div class="connect-layout">
+        <div class="player-column">
+          <section id="idle-panel" class="panel card player-card">
+            <span class="player-art" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+            <h2 class="section-title">재생 대기 중</h2>
+            <p class="hint">YouTube Music에서 곡을 재생하면<br />여기에 곡 정보와 동기 가사가 표시돼요.</p>
+          </section>
 
-      <section id="track-panel" class="panel card track-card hidden">
-        <div class="track-card-inner">
-          <div class="cover-wrap">
-            <img id="cover" alt="" class="cover hidden" />
-          </div>
-          <div class="track-meta">
-            <h2 id="track-title" class="title">—</h2>
-            <p id="track-artists" class="artists">—</p>
-            <p id="track-progress" class="progress">—</p>
-            <p id="track-state" class="state muted">—</p>
+          <section id="track-panel" class="panel card track-card hidden">
+            <div class="track-card-inner">
+              <div class="cover-wrap" aria-hidden="true">
+                <span>♫</span>
+                <img id="cover" alt="" class="cover hidden" decoding="async" />
+              </div>
+              <div class="track-meta">
+                <p id="track-state" class="track-state">재생 중</p>
+                <h2 id="track-title" class="title">—</h2>
+                <p id="track-artists" class="artists">—</p>
+              </div>
+            </div>
+            <progress id="track-progress-bar" class="track-progress-bar" aria-label="재생 진행률" max="1" value="0"></progress>
+            <p id="track-progress" class="progress">0:00</p>
+            <div class="live-lyric">
+              <div class="live-lyric-heading">
+                <h3>현재 가사</h3>
+                <button type="button" id="open-lyrics-settings" class="btn-link">가사 설정</button>
+              </div>
+              <p id="live-lyric-main">가사 불러오는 중…</p>
+              <p id="live-lyric-extra" class="hidden"></p>
+            </div>
             <p id="track-source-wrap" class="track-source-wrap hidden">
-              <button type="button" id="track-url-btn" class="btn-primary">재생 페이지 열기</button>
+              <button type="button" id="track-url-btn" class="btn-ghost">재생 페이지 열기 ↗</button>
             </p>
-          </div>
+          </section>
         </div>
-      </section>
 
-      <section class="panel card connect-guide">
-        <h2 class="section-title">어떻게 연결하나요?</h2>
-        <ol class="connect-steps">
-          <li><strong>YouTube Music Desktop</strong>을 실행하고 재생합니다.</li>
-          <li>OBS용 <strong>tuna-obs</strong> 플러그인을 설치·활성화해 재생 정보를 전송합니다.</li>
-          <li>tuna 설정에서 <strong>전송 URL</strong>을 이 PC의 AlwaysLyrics 수신 주소와 같게 맞춥니다. (기본 포트 <strong>1608</strong>, 예: <code>http://127.0.0.1:1608/</code>)</li>
-          <li>같은 포트를 쓰는 다른 프로그램이 있으면 충돌할 수 있으니 한쪽만 실행하거나 포트를 바꿉니다.</li>
-          <li>연결되면 위 카드에 앨범 커버·제목·진행 시간이 표시되고, MusixMatch로 동기 가사를 불러옵니다.</li>
-        </ol>
-      </section>
+        <section class="panel card connect-guide">
+          <h2 class="section-title">YouTube Music 연결</h2>
+          <ol class="connect-steps">
+            <li>YouTube Music Desktop에서 <strong>tuna-obs</strong> 플러그인을 켜세요.</li>
+            <li>전송 URL에 아래 주소를 붙여넣으세요.</li>
+          </ol>
+          <div class="endpoint-row">
+            <code id="tuna-endpoint">http://127.0.0.1:1608/</code>
+            <button type="button" id="copy-endpoint" class="btn-primary" aria-label="Tuna 수신 주소 복사">복사</button>
+          </div>
+          <p id="copy-status" class="visually-hidden" role="status"></p>
+          <details class="connection-details">
+            <summary>수신 진단</summary>
+            <p id="connection-stats">아직 HTTP 요청이 없어요.</p>
+            <p id="connection-reject" class="hidden"></p>
+            <p class="hint small">요청이 없다면 플러그인과 전송 주소를 확인하세요.</p>
+          </details>
+        </section>
+      </div>
     </div>
 
     <div id="tab-lyrics" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-lyrics">
       <p id="lyric-tab-status" class="lyric-tab-status hidden" role="status" aria-live="polite"></p>
 
-      <section class="panel card lyrics-card">
+      <section class="panel card lyrics-card" aria-labelledby="lyrics-current-heading">
+        <h2 id="lyrics-current-heading" class="section-title">현재 곡 가사 매칭</h2>
+
+        <div id="lyrics-current-empty" class="lyrics-current-placeholder">재생 중인 곡이 없습니다. YouTube Music에서 재생을 시작해 주세요.</div>
+
+        <div id="lyrics-current-body" class="lyrics-current-body hidden">
+          <div class="lyrics-current-track-block">
+            <p class="lyrics-current-label">YouTube Music 재생 곡</p>
+            <p id="lyrics-current-track-line" class="lyrics-current-track-line"></p>
+            <p id="lyrics-current-duration" class="hint small"></p>
+          </div>
+          <div class="lyrics-current-track-block">
+            <p class="lyrics-current-label">적용된 MusixMatch 가사</p>
+            <p id="lyrics-current-match" class="lyrics-current-track-line">적용된 가사 없음</p>
+            <p id="lyrics-current-match-detail" class="hint small"></p>
+            <p id="lyrics-current-query" class="hint small"></p>
+          </div>
+
+          <div class="lyrics-preview-toolbar">
+            <button type="button" id="lyrics-preview-toggle" class="btn-ghost" aria-expanded="false" aria-controls="lyrics-preview-collapsible">가사 미리보기 펼치기</button>
+          </div>
+          <div id="lyrics-preview-collapsible" class="lyrics-preview-collapsible hidden">
+            <div class="lyrics-preview-block">
+              <p class="lyrics-current-label">캐시된 동기 가사 미리보기</p>
+              <pre id="lyrics-cache-preview" class="lyrics-preview-box empty" aria-live="polite">캐시 없음</pre>
+            </div>
+          </div>
+
+          <div class="field-row lyric-offset-row">
+            <div class="field-row-head">
+              <label for="lyric-offset-ms" class="field-label">가사 싱크 조절</label>
+              <button type="button" class="btn-ghost" id="lyric-offset-reset">0 ms로 초기화</button>
+            </div>
+            <div class="offset-control offset-control-with-arrows">
+              <button type="button" class="btn-ghost offset-arrow" id="lyric-offset-minus" aria-label="50ms 감소">◀</button>
+              <input type="range" id="lyric-offset-ms" class="offset-range" min="-8000" max="15000" step="50" value="0" />
+              <button type="button" class="btn-ghost offset-arrow" id="lyric-offset-plus" aria-label="50ms 증가">▶</button>
+              <span id="lyric-offset-label" class="offset-label">0 ms</span>
+            </div>
+            <p class="hint small">슬라이더나 ◀ ▶에 포커스가 있을 때 <kbd>←</kbd> <kbd>→</kbd> 키로 50ms씩 조절합니다. 가사가 음악보다 빠르면 음수, 느리면 양수로 맞춥니다.</p>
+          </div>
+
+          <div class="lyrics-cache-actions-row">
+            <button type="button" id="lyrics-find-related-cache" class="btn-ghost">비슷한 캐시 찾기</button>
+            <button type="button" id="lyric-cache-clear-current" class="btn-ghost danger">이 곡 캐시만 삭제 후 다시 불러오기</button>
+            <button type="button" id="lyrics-current-refresh" class="btn-ghost">정보 새로고침</button>
+          </div>
+
+          <form id="manual-search-form" class="manual-search-block">
+            <h3 class="subsection-title">수동으로 제목·가수 검색</h3>
+            <p class="hint small">커버곡에 맞는 가사를 찾으려면 원곡 제목과 가수를 입력하세요.</p>
+            <div class="field-row field-row-split">
+              <div>
+                <label for="manual-search-title" class="field-label">제목</label>
+                <input type="text" id="manual-search-title" class="field-input" placeholder="제목" autocomplete="off" />
+              </div>
+              <div>
+                <label for="manual-search-artist" class="field-label">가수</label>
+                <input type="text" id="manual-search-artist" class="field-input" placeholder="가수" autocomplete="off" />
+              </div>
+            </div>
+            <div class="manual-search-apply-wrap">
+              <button type="submit" id="manual-search-apply" class="btn-primary">가사 검색</button>
+            </div>
+            <p id="manual-search-status" class="action-status" role="status"></p>
+          </form>
+          <section id="manual-match-result" class="manual-result hidden" aria-labelledby="manual-result-title">
+            <h3 id="manual-result-title" class="subsection-title">검색 결과</h3>
+            <p id="manual-result-track" class="lyrics-current-track-line"></p>
+            <p id="manual-result-detail" class="hint small"></p>
+            <pre id="manual-result-preview" class="lyrics-preview-box"></pre>
+            <div class="manual-search-apply-wrap">
+              <button type="button" id="manual-result-apply" class="btn-primary">현재 곡에 적용</button>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section class="panel card lyrics-card" aria-labelledby="lyrics-cache-list-heading">
+        <h2 id="lyrics-cache-list-heading" class="section-title">가사 캐시 목록</h2>
+        <div class="lyrics-cache-list-head">
+          <label class="visually-hidden" for="lyrics-cache-filter">캐시에서 제목·가수 검색</label>
+          <input id="lyrics-cache-filter" type="search" class="field-input" placeholder="재생 곡·가사 제목·가수 검색" autocomplete="off" />
+          <button type="button" id="lyrics-cache-list-refresh" class="btn-ghost">목록 새로고침</button>
+        </div>
+        <p id="lyrics-cache-size" class="lyrics-cache-size"></p>
+        <p id="lyrics-cache-list-status" class="action-status" role="status"></p>
+        <div id="lyrics-cache-list-empty" class="lyrics-current-placeholder">저장된 가사 캐시가 없습니다.</div>
+        <div id="lyrics-cache-list-body" class="lyrics-cache-list-body hidden"></div>
+        <div id="lyrics-cache-pagination" class="lyrics-cache-pagination hidden">
+          <button type="button" id="lyrics-cache-prev" class="btn-ghost">이전</button>
+          <button type="button" id="lyrics-cache-next" class="btn-ghost">다음</button>
+        </div>
+      </section>
+
+      <section class="panel card lyrics-card" id="lyrics-options">
         <h2 class="section-title">MusixMatch 가사 옵션</h2>
         <p class="hint small">동기 가사 검색은 MusixMatch만 사용합니다. 아래는 검색·표시에 덧붙는 처리입니다.</p>
         <ul class="settings-list">
@@ -75,7 +198,7 @@
           <li>
             <label class="opt-label">
               <input type="checkbox" id="opt-extract-original" />
-              「歌ってみた」 제목에서 원곡 제목·아티스트 추출 후 검색
+              「歌ってみた」·Cover·커버 표기가 있는 곡은 제목을 정리해 검색
             </label>
           </li>
           <li>
@@ -97,75 +220,6 @@
           <label for="musixmatch-token" class="field-label">MusixMatch 사용자 토큰 (선택)</label>
           <input type="password" id="musixmatch-token" class="field-input" placeholder="비워 두면 자동으로 받아옵니다" autocomplete="off" />
         </div>
-      </section>
-
-      <section class="panel card lyrics-card" aria-labelledby="lyrics-current-heading">
-        <h2 id="lyrics-current-heading" class="section-title">현재 곡 · 가사 캐시</h2>
-        <p class="hint small">재생 중인 곡에 대해서만 캐시·오프셋·수동 검색을 다룹니다.</p>
-        <p id="lyrics-cache-size" class="lyrics-cache-size" aria-live="polite">로컬 캐시 용량: —</p>
-
-        <div id="lyrics-current-empty" class="lyrics-current-placeholder">재생 중인 곡이 없습니다. YouTube Music에서 재생을 시작해 주세요.</div>
-
-        <div id="lyrics-current-body" class="lyrics-current-body hidden">
-          <div class="lyrics-current-track-block">
-            <p class="lyrics-current-label">지금 재생 (Tuna)</p>
-            <p id="lyrics-current-track-line" class="lyrics-current-track-line">—</p>
-          </div>
-
-          <div class="lyrics-preview-toolbar">
-            <button type="button" id="lyrics-preview-toggle" class="btn-ghost" aria-expanded="false" aria-controls="lyrics-preview-collapsible">가사 미리보기 펼치기</button>
-          </div>
-          <div id="lyrics-preview-collapsible" class="lyrics-preview-collapsible hidden">
-            <div class="lyrics-preview-block">
-              <p class="lyrics-current-label">캐시된 동기 가사 미리보기</p>
-              <pre id="lyrics-cache-preview" class="lyrics-preview-box empty" aria-live="polite">캐시 없음</pre>
-            </div>
-          </div>
-
-          <div class="field-row lyric-offset-row">
-            <label for="lyric-offset-ms" class="field-label">동기 가사 시간 오프셋 (ms)</label>
-            <div class="offset-control offset-control-with-arrows">
-              <button type="button" class="btn-ghost offset-arrow" id="lyric-offset-minus" aria-label="50ms 감소">◀</button>
-              <input type="range" id="lyric-offset-ms" class="offset-range" min="-8000" max="15000" step="50" value="0" />
-              <button type="button" class="btn-ghost offset-arrow" id="lyric-offset-plus" aria-label="50ms 증가">▶</button>
-              <span id="lyric-offset-label" class="offset-label">0 ms</span>
-            </div>
-            <p class="hint small">슬라이더나 ◀ ▶에 포커스가 있을 때 <kbd>←</kbd> <kbd>→</kbd> 키로 50ms씩 조절합니다. 가사가 음악보다 빠르면 음수, 느리면 양수로 맞춥니다.</p>
-          </div>
-
-          <div class="lyrics-cache-actions-row">
-            <button type="button" id="lyric-cache-clear-current" class="btn-ghost danger">이 곡 캐시만 삭제 후 다시 불러오기</button>
-            <button type="button" id="lyrics-current-refresh" class="btn-ghost">정보 새로고침</button>
-          </div>
-
-          <div class="manual-search-block">
-            <h3 class="subsection-title">수동으로 제목·가수 검색</h3>
-            <p class="hint small">자동 검색이 어긋날 때 MusixMatch에 넣을 제목·가수를 직접 적용합니다.</p>
-            <div class="field-row field-row-split">
-              <div>
-                <label for="manual-search-title" class="field-label">제목</label>
-                <input type="text" id="manual-search-title" class="field-input" placeholder="제목" autocomplete="off" />
-              </div>
-              <div>
-                <label for="manual-search-artist" class="field-label">가수</label>
-                <input type="text" id="manual-search-artist" class="field-input" placeholder="가수" autocomplete="off" />
-              </div>
-            </div>
-            <div class="manual-search-apply-wrap">
-              <button type="button" id="manual-search-apply" class="btn-primary">이 검색으로 가사 적용</button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="panel card lyrics-card" aria-labelledby="lyrics-cache-list-heading">
-        <h2 id="lyrics-cache-list-heading" class="section-title">가사 캐시 목록</h2>
-        <p class="hint small">검색된 제목·가수와 현재 YouTube Music 원 제목, 트랙별 오프셋을 함께 표시합니다.</p>
-        <div class="lyrics-cache-list-head">
-          <button type="button" id="lyrics-cache-list-refresh" class="btn-ghost">목록 새로고침</button>
-        </div>
-        <div id="lyrics-cache-list-empty" class="lyrics-current-placeholder">저장된 가사 캐시가 없습니다.</div>
-        <div id="lyrics-cache-list-body" class="lyrics-cache-list-body hidden"></div>
       </section>
     </div>
 
@@ -320,12 +374,13 @@
           </li>
         </ul>
       </section>
-      <footer class="footer-opt card app-footer">
-        <label class="startup-label">
+      <section class="panel card">
+        <h2 class="section-title">자동 실행</h2>
+        <label class="opt-label">
           <input type="checkbox" id="startup-login" />
           Windows 시작 시 AlwaysLyrics 실행
         </label>
-      </footer>
+      </section>
       <section class="panel card app-credits">
         <h2 class="section-title">제작 · 연락</h2>
         <p class="credits-text">
@@ -337,6 +392,7 @@
       </section>
     </div>
   </main>
+  <script src="lyric-timeline.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -5,11 +5,13 @@ const artistEl = document.getElementById('overlay-artist');
 const matchMetaEl = document.getElementById('overlay-match-meta');
 const coverEl = document.getElementById('overlay-cover');
 const linesEl = document.getElementById('lines');
+const statusEl = document.getElementById('overlay-status');
 
-let lastLyric = null;
-let lastProgress = 0;
-let lastDuration = 0;
-let playing = false;
+let lyricProgress = 0;
+let timeline = [];
+let lyricRows = [];
+let activeIndex = -1;
+let scrollFrame = 0;
 
 function formatMs(ms) {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '0:00';
@@ -62,11 +64,12 @@ function applyOverlayStylePayload(p) {
     rootEl.classList.toggle('overlay-root--fill', fill);
     rootEl.classList.toggle('overlay-rgb-head', p.overlayHeadTextRgb === true);
   }
+  scheduleScroll();
 }
 
-function updateTimeLabel() {
-  if (!timeEl) return;
-  timeEl.textContent = `${formatMs(lastProgress)} / ${formatMs(lastDuration)}`;
+function updateTimeLabel(progress, duration) {
+  const label = duration > 0 ? `${formatMs(progress)} / ${formatMs(duration)}` : formatMs(progress);
+  if (timeEl.textContent !== label) timeEl.textContent = label;
 }
 
 function renderMatchMeta(payload) {
@@ -85,7 +88,7 @@ function renderMatchMeta(payload) {
     matchMetaEl.classList.add('hidden');
     return;
   }
-  matchMetaEl.textContent = `검색: ${mm.title || '—'} · ${mm.artist || '—'}`;
+  matchMetaEl.textContent = `적용 가사 · ${mm.title || '—'} · ${mm.artist || '—'}`;
   matchMetaEl.classList.remove('hidden');
 }
 
@@ -95,8 +98,10 @@ function renderHeadFromPayload(payload) {
   const cover = typeof payload?.coverUrl === 'string' ? payload.coverUrl.trim() : '';
   if (coverEl) {
     if (cover) {
-      coverEl.src = cover;
-      coverEl.classList.remove('hidden');
+      if (coverEl.getAttribute('src') !== cover) {
+        coverEl.src = cover;
+        coverEl.classList.remove('hidden');
+      }
     } else {
       coverEl.removeAttribute('src');
       coverEl.classList.add('hidden');
@@ -109,92 +114,96 @@ function renderHeadFromPayload(payload) {
     if (titleEl) titleEl.textContent = m.title || '';
     if (artistEl) artistEl.textContent = m.artist || '';
   } else {
-    if (titleEl) titleEl.textContent = '';
+    if (titleEl) titleEl.textContent = 'AlwaysLyrics';
     if (artistEl) artistEl.textContent = '';
   }
   renderMatchMeta(payload);
-  updateTimeLabel();
 }
 
-function renderLines(lyricObj, progressMs) {
-  linesEl.innerHTML = '';
-  if (!lyricObj || typeof lyricObj !== 'object') {
-    return;
-  }
-  const times = Object.keys(lyricObj)
-    .map((t) => Number(t))
-    .filter((t) => Number.isFinite(t))
-    .sort((a, b) => a - b);
-  let activeIdx = -1;
-  for (let i = 0; i < times.length; i += 1) {
-    if (progressMs >= times[i]) activeIdx = i;
-  }
-  times.forEach((ts, i) => {
-    const lines = lyricObj[ts] || [];
-    const main = lines[0] || '';
+function renderLines(lyric) {
+  timeline = buildLyricTimeline(lyric);
+  const fragment = document.createDocumentFragment();
+  lyricRows = timeline.map(({ lines }) => {
     const row = document.createElement('div');
-    row.className = 'line' + (i === activeIdx ? ' active' : ' dim');
-    row.textContent = main;
-    if (lines.length > 1) {
-      lines.slice(1).forEach((extra) => {
-        const sub = document.createElement('div');
-        sub.className = 'line-extra';
-        sub.textContent = extra;
-        row.appendChild(sub);
-      });
+    row.className = 'line dim';
+    const [main, ...extras] = lines;
+    row.textContent = main || '';
+    for (const extra of extras) {
+      const sub = document.createElement('div');
+      sub.className = 'line-extra';
+      sub.textContent = extra;
+      row.appendChild(sub);
     }
-    linesEl.appendChild(row);
+    fragment.appendChild(row);
+    return row;
   });
-  if (times.length > 0 && playing && activeIdx >= 0) {
-    requestAnimationFrame(() => {
-      scrollActiveLineToSecondSlot();
-    });
-  }
+  linesEl.replaceChildren(fragment);
+  linesEl.scrollTo({ top: 0, behavior: 'instant' });
+  activeIndex = -1;
+  updateActiveLine();
 }
 
-/** 현재 줄이 스크롤 영역 안에서 위에서 두 번째 칸에 오도록 맞춤 */
-function scrollActiveLineToSecondSlot() {
-  const active = linesEl.querySelector('.line.active');
-  if (!active || !linesEl) return;
-  const all = linesEl.querySelectorAll('.line');
-  if (all.length === 0) return;
-  const first = all[0];
-  const gap = 8;
-  const lineH = first.offsetHeight + gap;
-  const desired = Math.max(0, active.offsetTop - lineH);
-  const maxScroll = Math.max(0, linesEl.scrollHeight - linesEl.clientHeight);
-  linesEl.scrollTop = Math.min(desired, maxScroll);
+function updateActiveLine() {
+  const nextIndex = findActiveLyricIndex(timeline, lyricProgress);
+  if (nextIndex === activeIndex) return;
+  const previous = lyricRows[activeIndex];
+  previous?.classList.replace('active', 'dim');
+  previous?.removeAttribute('aria-current');
+  activeIndex = nextIndex;
+  const active = lyricRows[activeIndex];
+  active?.classList.replace('dim', 'active');
+  active?.setAttribute('aria-current', 'true');
+  scheduleScroll();
+}
+
+function scheduleScroll() {
+  if (scrollFrame) return;
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0;
+    const line = lyricRows[activeIndex - 1];
+    linesEl.scrollTop = line?.offsetTop || 0;
+  });
 }
 
 const api = window.overlayApi;
 
 (async function bootstrapOverlayStyle() {
+  let receivedStyle = false;
+  api?.onOverlayStyle?.((payload) => {
+    receivedStyle = true;
+    applyOverlayStylePayload(payload);
+  });
   try {
-    if (typeof api?.getOverlayStyle === 'function') {
-      const s = await api.getOverlayStyle();
-      applyOverlayStylePayload(s);
-    }
+    const style = await api?.getOverlayStyle?.();
+    if (!receivedStyle) applyOverlayStylePayload(style);
   } catch {
     /* ignore */
   }
-  if (typeof api?.onOverlayStyle === 'function') {
-    api.onOverlayStyle((p) => applyOverlayStylePayload(p));
-  }
 })();
+
+coverEl.addEventListener('error', () => coverEl.classList.add('hidden'));
+window.addEventListener('resize', scheduleScroll);
 
 if (api?.onLyric) {
   api.onLyric((payload) => {
-    lastLyric = payload?.lyric || null;
     renderHeadFromPayload(payload);
-    renderLines(lastLyric, lastProgress);
+    renderLines(payload?.lyric);
   });
 }
+api?.onLyricStatus?.(({ state }) => {
+  const labels = {
+    idle: '재생 대기 중',
+    loading: '가사 불러오는 중…',
+  };
+  statusEl.textContent = labels[state] || '';
+  statusEl.classList.toggle('hidden', !labels[state]);
+  timeEl.classList.toggle('hidden', state === 'idle');
+  scheduleScroll();
+});
 if (api?.onPlayback) {
   api.onPlayback((p) => {
-    lastProgress = typeof p?.progress === 'number' ? p.progress : 0;
-    lastDuration = typeof p?.duration === 'number' ? p.duration : 0;
-    playing = !!p?.playing;
-    updateTimeLabel();
-    renderLines(lastLyric, lastProgress);
+    lyricProgress = p.lyricProgress;
+    updateTimeLabel(p.progress, p.duration);
+    updateActiveLine();
   });
 }

@@ -10,7 +10,7 @@
   <div id="overlay-root" class="overlay-root">
     <div class="overlay-head">
       <div class="overlay-cover-wrap">
-        <img id="overlay-cover" class="overlay-cover hidden" alt="" />
+        <img id="overlay-cover" class="overlay-cover hidden" alt="" decoding="async" />
       </div>
       <div class="overlay-head-text">
         <div class="overlay-title-row">
@@ -23,8 +23,10 @@
         </div>
       </div>
     </div>
+    <p id="overlay-status" class="overlay-status">재생 대기 중</p>
     <div id="lines" class="lines"></div>
   </div>
+  <script src="lyric-timeline.js"></script>
   <script src="overlay-app.js"></script>
 </body>
 </html>
